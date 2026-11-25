@@ -1,20 +1,40 @@
 #!/usr/bin/env python3
 import asyncio
+import json
 import numpy as np
 import sounddevice as sd
 import colorsys
 import time
 import random
-import socket
 import os
 import signal
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 from bleak import BleakScanner, BleakClient
+
+from vibe_palettes import (
+    AUTO_VIBES,
+    FIXED_PALETTES,
+    JAZZ_COLORS,
+    MODES,
+    VibeEngine,
+    JazzAlternator,
+    PaletteCycler,
+    hue_from_triad,
+)
 
 # --- Configurações ---
 DEVICE_ADDRESS = "C5:50:EB:E3:E5:D0"
 SOCKET_PATH = "/tmp/silverblue_led.sock"
 SAMPLE_RATE = 44100
 BLOCK_SIZE = 2048
+
+REST_HOST = os.environ.get("LED_VIBE_API_HOST", "127.0.0.1")
+try:
+    REST_PORT = int(os.environ.get("LED_VIBE_API_PORT", "8080"))
+except ValueError:
+    REST_PORT = 8080
 
 # Configuração de Brilho e Cor
 MIN_BRIGHTNESS = 0.2
@@ -23,43 +43,6 @@ PING_BRIGHTNESS = 1.0
 SILENCE_THRESHOLD = 0.01
 READING_HUE = 0.13
 READING_SAT = 0.8
-
-# --- Paletas Dinâmicas ---
-PALETTES = {
-    "CHILL": [[0.5, 0.55, 0.6], [0.1, 0.15, 0.9], [0.08, 0.6, 1.0]],
-    "PARTY": [[0.8, 0.9, 0.0], [0.4, 0.5, 0.6], [0.1, 0.5, 0.9]],
-    "RAGE": [[0.0, 0.02, 0.98], [0.0, 0.0, 0.0]],
-    "WARM_COLD": [0.0, 0.12, 0.66],
-    "VAPORWAVE": [0.85, 0.75, 0.5],
-    "ROCK": [0.6, 0.15, 0.0],
-    "JAZZ": [0.08, 0.1, 0.05],
-    "TECHNO": [0.5, 0.33, 0.85],
-    "LOFI": [0.75, 0.1, 0.08],
-}
-
-
-class VibeEngine:
-    def __init__(self):
-        self.onsets = []
-        self.current_vibe = "JAZZ"
-        self.last_switch = 0
-
-    def analyze(self, energy_ratio):
-        now = time.time()
-        if energy_ratio > 1.5:
-            self.onsets = [t for t in self.onsets if now - t < 5.0]
-            if not self.onsets or (now - self.onsets[-1] > 0.1):
-                self.onsets.append(now)
-        density = len(self.onsets) / 5.0
-        if now - self.last_switch > 10.0:
-            if density > 4.0:
-                self.current_vibe = "RAGE"
-            elif density > 1.0:
-                self.current_vibe = "PARTY"
-            else:
-                self.current_vibe = "JAZZ"
-            self.last_switch = now
-        return self.current_vibe
 
 
 class LEDBLE:
@@ -81,8 +64,78 @@ class LEDBLE:
                 bytearray(packet),
                 response=False,
             )
-        except:
+        except Exception:
+            # The main loop reconnects on the next pass; a GATT write failure
+            # must not kill the ping/audio loops.
             pass
+
+
+class VibeAPIHandler(BaseHTTPRequestHandler):
+    """Minimal JSON API. The Unix socket client keeps working as before."""
+
+    app = None
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, status, payload):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _data(self):
+        params = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = 0
+        if length < 0 or length > 4096:
+            return None
+        if length:
+            try:
+                params.update(json.loads(self.rfile.read(length)))
+            except (json.JSONDecodeError, TypeError):
+                return None
+        return params
+
+    def do_GET(self):
+        path = urlparse(self.path).path.rstrip("/") or "/status"
+        if path in ("/", "/status", "/api/v1/status"):
+            self._send(200, self.app.status())
+        elif path in ("/modes", "/api/v1/modes"):
+            self._send(200, {"modes": list(MODES), "jazz_colors": list(JAZZ_COLORS)})
+        else:
+            self._send(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self):
+        path = urlparse(self.path).path.rstrip("/")
+        data = self._data()
+        if data is None:
+            self._send(400, {"ok": False, "error": "invalid JSON"})
+            return
+
+        if path in ("/mode", "/api/v1/mode"):
+            mode = data.get("mode")
+            ok = self.app.set_mode(mode)
+            self._send(200 if ok else 400, {"ok": ok, "mode": mode})
+        elif path in ("/color", "/api/v1/color"):
+            color = data.get("color")
+            ok = self.app.set_jazz_color(color)
+            self._send(200 if ok else 400, {"ok": ok, "color": color})
+        elif path in ("/ping", "/api/v1/ping"):
+            color = data.get("color", "green")
+            ok = self.app.request_ping(color)
+            self._send(202 if ok else 503, {"ok": ok, "color": color})
+        elif path in ("/set", "/api/v1/set"):
+            ok = self.app.set_reading(data.get("h"), data.get("s"), data.get("b"))
+            self._send(200 if ok else 400, {"ok": ok})
+        else:
+            self._send(404, {"ok": False, "error": "not found"})
+
+    do_PUT = do_POST
 
 
 class AudioReactive:
@@ -90,9 +143,14 @@ class AudioReactive:
         self.led = None
         self.running = True
         self.vibe = VibeEngine()
+        self.palette = PaletteCycler()
+        self.jazz = JazzAlternator()
         self.ping_lock = asyncio.Lock()
         self.static_mode = False
         self.override_mode = False
+        self.audio_device = None
+        self.loop = None
+        self.rest_server = None
 
         self.target_brightness = MIN_BRIGHTNESS
         self.target_hue = READING_HUE
@@ -102,8 +160,81 @@ class AudioReactive:
         self.current_sat = READING_SAT
 
         self.avg_bass = 10.0
-        self.peak_hold = 0.0
         self.weather_accumulator = 0.0
+
+    # --- REST API state helpers ------------------------------------------------
+
+    def status(self):
+        return {
+            "mode": self.vibe.current_vibe,
+            "static": self.static_mode,
+            "jazz_color": self.jazz.color,
+            "palette": self.palette.name,
+            "brightness": round(self.current_brightness, 3),
+            "hue": round(self.current_hue, 3),
+            "saturation": round(self.current_sat, 3),
+            "led_connected": bool(self.led and self.led.client.is_connected),
+            "audio_device": self.audio_device,
+        }
+
+    def set_mode(self, mode):
+        mode = str(mode or "").strip().upper()
+        if mode == "STATIC":
+            self.static_mode = True
+        elif mode in MODES:
+            self.static_mode = False
+            self.vibe.current_vibe = mode
+        else:
+            return False
+        return True
+
+    def set_jazz_color(self, color):
+        if not self.jazz.set_color(color):
+            return False
+        self.vibe.current_vibe = "JAZZ"
+        self.static_mode = False
+        self.target_hue = self.current_hue = self.jazz.hue
+        return True
+
+    def set_reading(self, h, s, b):
+        global READING_HUE, READING_SAT, MIN_BRIGHTNESS
+        try:
+            h, s, b = float(h), float(s), float(b)
+        except (TypeError, ValueError):
+            return False
+        if not all(0.0 <= value <= 1.0 for value in (h, s, b)):
+            return False
+        READING_HUE, READING_SAT, MIN_BRIGHTNESS = h, s, b
+        return True
+
+    def request_ping(self, color):
+        if not self.loop or not self.loop.is_running():
+            return False
+        try:
+            self.loop.call_soon_threadsafe(
+                lambda: asyncio.create_task(self.handle_ping(str(color)))
+            )
+        except RuntimeError:
+            return False
+        return True
+
+    # --- Audio analysis --------------------------------------------------------
+
+    @staticmethod
+    def harmonic_position(fft_data, freqs):
+        mask = (freqs > 250) & (freqs < 4000)
+        if not np.any(mask):
+            return 0.5
+        mid_fft = fft_data[mask]
+        centroid = np.sum(freqs[mask] * mid_fft) / (np.sum(mid_fft) + 1e-6)
+        return float(
+            np.clip(
+                (np.log10(max(centroid, 250)) - np.log10(250))
+                / (np.log10(4000) - np.log10(250)),
+                0,
+                1,
+            )
+        )
 
     def process_audio(self, indata):
         if self.override_mode or self.static_mode:
@@ -111,24 +242,29 @@ class AudioReactive:
 
         fft_data = np.abs(np.fft.rfft(indata[:, 0]))
         freqs = np.fft.rfftfreq(len(indata), 1 / SAMPLE_RATE)
-
         e_bass = np.sum(fft_data[(freqs > 40) & (freqs < 150)])
         rms = np.sqrt(np.mean(indata**2))
-
-        if rms < SILENCE_THRESHOLD:
-            self.target_brightness, self.target_hue, self.target_sat = (
-                MIN_BRIGHTNESS,
-                READING_HUE,
-                READING_SAT,
-            )
-            return
 
         self.avg_bass = (self.avg_bass * 0.99) + (e_bass * 0.01)
         bass_ratio = e_bass / max(self.avg_bass, 0.1)
 
+        # Palette rotation happens during quiet stretches, as in the working
+        # pre-vibe engine (gold <-> purple among the others).
+        self.palette.update(0.0 if rms < SILENCE_THRESHOLD else bass_ratio)
+
+        if rms < SILENCE_THRESHOLD:
+            self.target_brightness = MIN_BRIGHTNESS
+            self.target_hue = (
+                self.jazz.hue if self.vibe.current_vibe == "JAZZ" else READING_HUE
+            )
+            self.target_sat = READING_SAT
+            return
+
         mode = self.vibe.current_vibe
-        if mode in ["JAZZ", "PARTY", "RAGE", "DYNAMIC"]:
+        if mode == "JAZZ" or mode in AUTO_VIBES:
             mode = self.vibe.analyze(bass_ratio)
+            if mode == "JAZZ" and self.vibe.last_onset:
+                self.jazz.on_onset()
 
         if mode == "KCD2":
             e_rain = np.sum(fft_data[(freqs > 2000) & (freqs < 8000)])
@@ -197,27 +333,29 @@ class AudioReactive:
             np.clip((bass_ratio - 0.5) / 2.0, 0, 1)
             * (MAX_AUDIO_BRIGHTNESS - MIN_BRIGHTNESS)
         )
-        if mode in ["WARM_COLD", "VAPORWAVE", "ROCK", "JAZZ", "TECHNO", "LOFI"]:
-            p = PALETTES[mode]
-            idx = (
-                int(np.clip(bass_ratio * 0.5 * 2.99, 0, 2))
-                if mode != "WARM_COLD"
-                else int(np.clip(bass_ratio, 0, 2))
+        if mode == "JAZZ":
+            self.target_hue = self.jazz.hue
+            self.target_sat = 1.0
+            if self.vibe.last_onset:
+                self.target_brightness = max(
+                    self.target_brightness, MAX_AUDIO_BRIGHTNESS
+                )
+        elif mode in AUTO_VIBES:
+            self.target_hue = self.palette.hue_for(self.harmonic_position(fft_data, freqs))
+            self.target_sat = 0.6 if mode == "PARTY" else 1.0
+        elif mode in FIXED_PALETTES:
+            self.target_hue = hue_from_triad(
+                FIXED_PALETTES[mode], self.harmonic_position(fft_data, freqs)
             )
-            self.target_hue = p[idx % len(p)]
-            self.target_sat = 1.0 if mode != "LOFI" else 0.5
-        else:
-            if np.any((freqs > 250) & (freqs < 4000)):
-                mid_fft = fft_data[(freqs > 250) & (freqs < 4000)]
-                centroid = np.sum(freqs[(freqs > 250) & (freqs < 4000)] * mid_fft) / (
-                    np.sum(mid_fft) + 1e-6
-                )
-                self.target_hue = np.clip(
-                    (np.log10(max(centroid, 250)) - np.log10(250))
-                    / (np.log10(4000) - np.log10(250)),
-                    0,
-                    1,
-                )
+            self.target_sat = 0.5 if mode == "LOFI" else 1.0
+
+    def audio_callback(self, indata, frames, time_info, status):
+        try:
+            self.process_audio(indata)
+        except Exception as exc:
+            print(f"⚠️ Audio callback: {exc}")
+
+    # --- LED output ------------------------------------------------------------
 
     async def led_control_loop(self):
         while self.running:
@@ -268,16 +406,19 @@ class AudioReactive:
                 "yellow": (255, 200, 0),
                 "white": (255, 255, 255),
                 "wine": (100, 0, 20),
+                "gold": (255, 180, 0),
+                "purple": (150, 0, 255),
             }
-            rgb = COLORS.get(color_name.lower(), (0, 255, 0))
+            rgb = COLORS.get(str(color_name).lower(), (0, 255, 0))
             if self.led:
                 for _ in range(2):
-                    await self.led.set_rgb((255, 255, 255))
+                    white = int(255 * PING_BRIGHTNESS)
+                    await self.led.set_rgb((white, white, white))
                     await asyncio.sleep(0.05)
                     await self.led.set_rgb((0, 0, 0))
                     await asyncio.sleep(0.1)
                 for i in range(0, 101, 20):
-                    f = i / 100.0
+                    f = (i / 100.0) * PING_BRIGHTNESS
                     await self.led.set_rgb(
                         (int(rgb[0] * f), int(rgb[1] * f), int(rgb[2] * f))
                     )
@@ -287,6 +428,8 @@ class AudioReactive:
                 await asyncio.sleep(0.5)
             self.override_mode = False
 
+    # --- Local control channels ------------------------------------------------
+
     async def server_loop(self):
         if os.path.exists(SOCKET_PATH):
             os.remove(SOCKET_PATH)
@@ -295,36 +438,61 @@ class AudioReactive:
             await server.serve_forever()
 
     async def handle_client(self, reader, writer):
-        global READING_HUE, READING_SAT, MIN_BRIGHTNESS
         data = await reader.read(100)
-        msg = data.decode().strip()
-        if msg.startswith("PING"):
-            p = msg.split(" ")
-            color = p[1] if len(p) > 1 else "green"
-            asyncio.create_task(self.handle_ping(color))
-        elif msg.startswith("MODE"):
-            p = msg.split(" ")
-            m = p[1].upper() if len(p) > 1 else "JAZZ"
-            if m == "STATIC":
-                self.static_mode = True
-            else:
-                self.static_mode = False
-                self.vibe.current_vibe = m
-        elif msg.startswith("SET"):
-            p = msg.split(" ")
-            if len(p) >= 4:
-                try:
-                    READING_HUE, READING_SAT, MIN_BRIGHTNESS = (
-                        float(p[1]),
-                        float(p[2]),
-                        float(p[3]),
-                    )
-                except:
-                    pass
+        parts = data.decode().strip().split()
+        if not parts:
+            writer.close()
+            return
+        command = parts[0].upper()
+        if command == "PING":
+            self.request_ping(parts[1] if len(parts) > 1 else "green")
+        elif command == "MODE":
+            self.set_mode(parts[1] if len(parts) > 1 else "JAZZ")
+        elif command == "COLOR":
+            self.set_jazz_color(parts[1] if len(parts) > 1 else "gold")
+        elif command == "SET" and len(parts) >= 4:
+            self.set_reading(parts[1], parts[2], parts[3])
         writer.close()
 
+    def start_rest_api(self):
+        VibeAPIHandler.app = self
+        self.rest_server = ThreadingHTTPServer((REST_HOST, REST_PORT), VibeAPIHandler)
+        threading.Thread(
+            target=self.rest_server.serve_forever,
+            name="vibe-rest-api",
+            daemon=True,
+        ).start()
+        print(f"🌐 REST API: http://{REST_HOST}:{REST_PORT}/api/v1/status")
+
+    # --- Main loop -------------------------------------------------------------
+
+    @staticmethod
+    def pick_audio_input():
+        devices = sd.query_devices()
+        names = (
+            lambda d: "monitor" in d["name"].lower()
+            and "easyeffects" not in d["name"].lower(),
+            lambda d: "easy effects sink" in d["name"].lower(),
+            lambda d: "easyeffects_sink" in d["name"].lower(),
+            lambda d: "easy effects source" in d["name"].lower(),
+            lambda d: "easy effects" in d["name"].lower(),
+        )
+        for wanted in names:
+            for index, device in enumerate(devices):
+                if device["max_input_channels"] > 0 and wanted(device):
+                    return index, device
+        index = sd.default.device[0]
+        return index, sd.query_devices(index, "input")
+
     async def main(self):
+        global SAMPLE_RATE
+        self.loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            self.loop.add_signal_handler(sig, lambda: asyncio.create_task(self.shutdown()))
+
         asyncio.create_task(self.server_loop())
+        self.start_rest_api()
+
         while self.running:
             try:
                 device = await BleakScanner.find_device_by_address(
@@ -333,43 +501,34 @@ class AudioReactive:
                 if device:
                     self.led = LEDBLE(device)
                     await self.led.connect()
-                    target_id = None
-                    devices = sd.query_devices()
-                    for priority in [
-                        "easy effects sink",
-                        "easyeffects_sink",
-                        "easy effects source",
-                        "easy effects",
-                    ]:
-                        for i, d in enumerate(devices):
-                            if (
-                                priority in d["name"].lower()
-                                and d["max_input_channels"] > 0
-                            ):
-                                target_id = i
-                                break
-                        if target_id is not None:
-                            break
-                    if target_id is None:
-                        target_id = sd.default.device[0]
+                    target_id, dev_info = self.pick_audio_input()
+                    SAMPLE_RATE = int(dev_info.get("default_samplerate", SAMPLE_RATE))
+                    self.audio_device = dev_info["name"]
+                    print(f"✅ Audio: {self.audio_device} @ {SAMPLE_RATE}Hz")
                     with sd.InputStream(
-                        callback=lambda d, f, t, s: self.process_audio(d),
+                        callback=self.audio_callback,
                         device=target_id,
                         channels=1,
+                        blocksize=BLOCK_SIZE,
                         samplerate=SAMPLE_RATE,
                     ):
                         await self.led_control_loop()
-            except:
-                pass
+            except Exception as exc:
+                print(f"⚠️ Vibe loop: {exc}; reconectando...")
             await asyncio.sleep(5)
 
     async def shutdown(self):
         self.running = False
         if self.led:
-            await self.led.set_rgb((0, 0, 0))
+            try:
+                await self.led.set_rgb((0, 0, 0))
+            except Exception:
+                pass
         if os.path.exists(SOCKET_PATH):
             os.remove(SOCKET_PATH)
-        os._exit(0)
+        if self.rest_server:
+            self.rest_server.shutdown()
+            self.rest_server.server_close()
 
 
 if __name__ == "__main__":

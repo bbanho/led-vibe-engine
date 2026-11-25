@@ -60,6 +60,7 @@ cat > "$HOME/.script/run_led.sh" <<EOF
 #   run_led.sh blue         -> Envia ping azul
 #   run_led.sh ping red     -> Envia ping vermelho
 #   run_led.sh mode ROCK    -> Muda modo para ROCK
+#   run_led.sh color gold   -> Alterna JAZZ entre gold/purple
 
 BASE_DIR="$SCRIPT_DIR"
 
@@ -70,6 +71,9 @@ if [ -n "\$1" ]; then
     elif [ "\$1" == "mode" ]; then
         MODE="\${2:-JAZZ}"
         "\$BASE_DIR/.venv/bin/python3" "\$BASE_DIR/led_ping_client.py" mode "\$MODE"
+    elif [ "\$1" == "color" ]; then
+        COLOR="\${2:-gold}"
+        "\$BASE_DIR/.venv/bin/python3" "\$BASE_DIR/led_ping_client.py" color "\$COLOR"
     else
         "\$BASE_DIR/.venv/bin/python3" "\$BASE_DIR/led_ping_client.py" "\$1"
     fi

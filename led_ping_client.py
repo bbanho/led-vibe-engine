@@ -30,6 +30,8 @@ async def send_ping(cmd_arg="green", extra_arg="LED Ping Enviado"):
             message = f"MODE {extra_arg.upper()}"
         elif cmd_arg.upper() in modes:
             message = f"MODE {cmd_arg.upper()}"
+        elif cmd_arg.lower() == "color":
+            message = f"COLOR {extra_arg.lower()}"
         elif cmd_arg.lower() == "set" and len(sys.argv) >= 5:
             h, s, b = sys.argv[2], sys.argv[3], sys.argv[4]
             message = f"SET {h} {s} {b}"
