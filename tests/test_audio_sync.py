@@ -7,6 +7,7 @@ import sys
 import threading
 import types
 import unittest
+from unittest import mock
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -40,6 +41,7 @@ sys.modules["sounddevice"] = types.SimpleNamespace(
 import numpy as np  # noqa: E402
 
 import audio_sync  # noqa: E402
+import led_ping_client  # noqa: E402
 from vibe_palettes import HUE_GOLD, HUE_PURPLE  # noqa: E402
 
 
@@ -144,6 +146,69 @@ class AudioSyncTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=3)
+
+    def test_ping_blinks_white_then_fades_to_green(self):
+        app = audio_sync.AudioReactive()
+        led = RecordingLED()
+        app.led = led
+
+        async def instant_sleep(_seconds):
+            return None
+
+        with mock.patch.object(audio_sync.asyncio, "sleep", instant_sleep):
+            asyncio.run(app.handle_ping("green"))
+
+        self.assertEqual(
+            led.colors[:8],
+            [[255, 255, 255], (0, 0, 0)] * 4,
+        )
+        self.assertEqual(led.colors[13], (0, 255, 0))
+        self.assertEqual(led.colors[-1], (0, 0, 0))
+        self.assertFalse(app.override_mode)
+
+    def test_ping_client_notification_keeps_original_cor_green_text(self):
+        class FakeWriter:
+            def __init__(self):
+                self.written = []
+
+            def write(self, data):
+                self.written.append(data)
+
+            async def drain(self):
+                return None
+
+            def close(self):
+                return None
+
+            async def wait_closed(self):
+                return None
+
+        writer = FakeWriter()
+
+        async def fake_open_unix_connection(_path):
+            return None, writer
+
+        with mock.patch.object(
+            led_ping_client.subprocess, "run"
+        ) as notify, mock.patch.object(
+            led_ping_client.asyncio, "open_unix_connection", fake_open_unix_connection
+        ):
+            asyncio.run(led_ping_client.send_ping("green"))
+
+        args = notify.call_args.args[0]
+        self.assertEqual(
+            args,
+            [
+                "notify-send",
+                "-a",
+                "Silverblue LED",
+                "-i",
+                "dialog-information",
+                "LED Ping Enviado",
+                "Cor: GREEN",
+            ],
+        )
+        self.assertEqual(writer.written, [b"PING green"])
 
 
 if __name__ == "__main__":

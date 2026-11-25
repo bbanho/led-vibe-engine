@@ -410,22 +410,32 @@ class AudioReactive:
                 "purple": (150, 0, 255),
             }
             rgb = COLORS.get(str(color_name).lower(), (0, 255, 0))
+            white = (255, 255, 255)
             if self.led:
+                # Original custom ping: two fast white flashes, then a long
+                # pause before the colour fade — the "blinking" you remembered.
                 for _ in range(2):
-                    white = int(255 * PING_BRIGHTNESS)
-                    await self.led.set_rgb((white, white, white))
-                    await asyncio.sleep(0.05)
+                    await self.led.set_rgb([int(x * PING_BRIGHTNESS) for x in white])
+                    await asyncio.sleep(0.04)
                     await self.led.set_rgb((0, 0, 0))
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(0.06)
+                    await self.led.set_rgb([int(x * PING_BRIGHTNESS) for x in white])
+                    await asyncio.sleep(0.04)
+                    await self.led.set_rgb((0, 0, 0))
+                    await asyncio.sleep(0.25)
+                # Hold (2.1s)
                 for i in range(0, 101, 20):
-                    f = (i / 100.0) * PING_BRIGHTNESS
-                    await self.led.set_rgb(
-                        (int(rgb[0] * f), int(rgb[1] * f), int(rgb[2] * f))
-                    )
+                    factor = (i / 100.0) * PING_BRIGHTNESS
+                    r, g, b = int(rgb[0] * factor), int(rgb[1] * factor), int(rgb[2] * factor)
+                    await self.led.set_rgb((r, g, b))
                     await asyncio.sleep(0.03)
-                await asyncio.sleep(2.0)
-                await self.led.set_rgb((0, 0, 0))
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(2.1)
+                # Fade out (0.5s)
+                for i in range(100, -1, -10):
+                    factor = (i / 100.0) * PING_BRIGHTNESS
+                    r, g, b = int(rgb[0] * factor), int(rgb[1] * factor), int(rgb[2] * factor)
+                    await self.led.set_rgb((r, g, b))
+                    await asyncio.sleep(0.05)
             self.override_mode = False
 
     # --- Local control channels ------------------------------------------------

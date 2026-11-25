@@ -11,7 +11,9 @@ com modos reativos, pings visuais, socket local e uma REST API JSON.
 - No modo `JAZZ` as cores **gold ↔ purple** alternam nos pulsos de grave; em
   silêncio, a paleta roda entre as tríades (incluindo gold e purple) como nas
   versões antigas que funcionavam.
-- Ping visual (strobe + cor) via socket Unix ou REST API.
+- Ping visual via socket Unix ou REST API: strobe branco/preto original (duplo
+  flash + pausa longa), fade na cor e notificação desktop
+  `LED Ping Enviado / Cor: <COR>` (ex.: `Cor: GREEN`).
 - REST API local em `127.0.0.1:8080` (configurável por `LED_VIBE_API_HOST` e
   `LED_VIBE_API_PORT`). A API não tem autenticação: só exponha em outra interface
   se a rede for confiável.
