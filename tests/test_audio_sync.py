@@ -43,6 +43,7 @@ sys.modules["sounddevice"] = types.SimpleNamespace(
 import numpy as np  # noqa: E402
 
 import audio_sync  # noqa: E402
+import led_hook  # noqa: E402
 import led_notify  # noqa: E402
 import led_ping_client  # noqa: E402
 from vibe_palettes import HUE_GOLD, HUE_PURPLE  # noqa: E402
@@ -272,6 +273,34 @@ class AudioSyncTests(unittest.TestCase):
         desktop_mock.assert_not_called()
 
         self.assertEqual(led_notify.main(["invalid-color"]), 2)
+
+    def test_led_hook_maps_stop_outcomes_and_emits_strict_empty_json(self):
+        self.assertEqual(
+            led_hook.decide_notification({"terminationReason": "NO_TOOL_CALL", "error": ""}),
+            ("ok", "Antigravity: tarefa concluida"),
+        )
+        self.assertEqual(
+            led_hook.decide_notification({"terminationReason": "ERROR", "error": "boom"}),
+            ("error", "Antigravity: erro (ERROR)"),
+        )
+        self.assertIsNone(
+            led_hook.decide_notification({"terminationReason": "USER_CANCELED"})
+        )
+
+        import io
+
+        fake_in = io.StringIO(json.dumps({"terminationReason": "NO_TOOL_CALL"}))
+        fake_out = io.StringIO()
+        with mock.patch.object(led_hook.sys, "stdin", fake_in), mock.patch.object(
+            led_hook.sys, "stdout", fake_out
+        ), mock.patch.object(led_notify, "send_unix_socket", return_value=True) as unix_mock, mock.patch.object(
+            led_notify, "send_desktop_notification"
+        ):
+            rc = led_hook.main()
+
+        self.assertEqual(rc, 0)
+        unix_mock.assert_called_once_with("PING green")
+        self.assertEqual(json.loads(fake_out.getvalue()), {})
 
 
 if __name__ == "__main__":

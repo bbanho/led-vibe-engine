@@ -90,9 +90,34 @@ else
 fi
 EOF
 chmod +x "$HOME/.script/run_led.sh"
-chmod +x "$SCRIPT_DIR/led_notify.py"
+chmod +x "$SCRIPT_DIR/led_notify.py" "$SCRIPT_DIR/led_hook.py"
 mkdir -p "$HOME/.local/bin"
 ln -sf "$SCRIPT_DIR/led_notify.py" "$HOME/.local/bin/led-notify"
+ln -sf "$SCRIPT_DIR/led_hook.py" "$HOME/.local/bin/led-hook"
+
+# 4b. Hooks globais (Antigravity / agy CLI + OpenCode)
+mkdir -p "$HOME/.gemini/config" "$HOME/.config/opencode/plugins"
+ln -sf "$SCRIPT_DIR/integrations/opencode-led-notify.js" "$HOME/.config/opencode/plugins/led-notify.js"
+python3 - "$HOME/.gemini/config/hooks.json" "$HOME/.local/bin/led-hook" <<'PY'
+import json, pathlib, sys
+path, cmd = pathlib.Path(sys.argv[1]), sys.argv[2]
+data = {}
+if path.exists():
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        data = {}
+data["led-notify-stop"] = {
+    "Stop": [
+        {
+            "type": "command",
+            "command": cmd,
+            "timeout": 5,
+        }
+    ]
+}
+path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+PY
 
 # 5. Systemd Service
 echo -e "${BLUE}⚙️  Instalando serviço systemd '${SERVICE_NAME}'...${NC}"

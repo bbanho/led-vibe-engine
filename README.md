@@ -53,6 +53,20 @@ Aliases semânticos aceitos pelo `led-notify`: `ok`/`success`/`done` (`green`),
 `error`/`fail` (`red`), `warn`/`warning` (`yellow`), `info` (`blue`),
 `wait`/`attention`/`input` (`purple`), `question` (`cyan`), além das cores diretas.
 
+## Hooks zero-token (Antigravity / `agy` CLI / OpenCode)
+
+O `install_v2.sh` instala automaticamente hooks de ciclo de vida que notificam o
+LED fora do LLM (sem gastar tokens):
+
+- **Antigravity / `agy` CLI** (`~/.gemini/config/hooks.json` → `led-hook` no evento `Stop`):
+  - `NO_TOOL_CALL` → pisca **verde** (`ok`)
+  - `ERROR` / `MAX_*` → pisca **vermelho** (`error`)
+  - `USER_CANCELED` → silencioso
+- **OpenCode** (`~/.config/opencode/plugins/led-notify.js`):
+  - `session.idle` → **verde** (`ok`)
+  - `session.error` → **vermelho** (`error`)
+  - `permission.asked` → **roxo** (`wait`)
+
 ## REST API
 
 Todas as rotas aceitam JSON no corpo (POST/PUT) ou query string.

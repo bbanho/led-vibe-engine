@@ -56,6 +56,13 @@ class LEDBLE:
         if not self.client.is_connected:
             await self.client.connect()
 
+    async def disconnect(self):
+        try:
+            if self.client and self.client.is_connected:
+                await self.client.disconnect()
+        except Exception:
+            pass
+
     async def set_rgb(self, rgb):
         try:
             if not self.client.is_connected:
@@ -588,7 +595,21 @@ class AudioReactive:
                     ):
                         await self.led_control_loop()
             except Exception as exc:
-                print(f"⚠️ Vibe loop: {exc}; reconectando...")
+                msg = str(exc) or repr(exc)
+                print(f"⚠️ Vibe loop: {msg}; reconectando...")
+                if self.led:
+                    await self.led.disconnect()
+                    self.led = None
+                if "InProgress" in msg or "TimeoutError" in msg:
+                    try:
+                        subprocess.run(
+                            ["bluetoothctl", "disconnect", DEVICE_ADDRESS],
+                            capture_output=True,
+                            timeout=3,
+                            check=False,
+                        )
+                    except Exception:
+                        pass
             await asyncio.sleep(5)
 
     async def shutdown(self):
@@ -598,6 +619,8 @@ class AudioReactive:
                 await self.led.set_rgb((0, 0, 0))
             except Exception:
                 pass
+            await self.led.disconnect()
+            self.led = None
         if os.path.exists(SOCKET_PATH):
             os.remove(SOCKET_PATH)
         if self.rest_server:
