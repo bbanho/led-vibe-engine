@@ -120,7 +120,7 @@ class VibeEngine:
 
     def __init__(self, clock=time.time):
         self.onsets = []
-        self.current_vibe = "JAZZ"
+        self.current_vibe = "DYNAMIC"
         self.last_switch = 0.0
         self.last_onset = False
         self._clock = clock

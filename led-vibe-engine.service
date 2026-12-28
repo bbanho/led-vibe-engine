@@ -5,6 +5,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+Environment=PYTHONUNBUFFERED=1
 ExecStart=%h/led-vibe-engine/.venv/bin/python3 %h/led-vibe-engine/audio_sync.py
 Restart=always
 RestartSec=5

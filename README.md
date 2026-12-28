@@ -5,12 +5,12 @@ com modos reativos, pings visuais, socket local e uma REST API JSON.
 
 ## Funcionalidades
 
-- Reatividade ao áudio do sistema (monitor de hardware ou Easy Effects Sink).
+- Reatividade ao áudio do sistema (detecta automaticamente o monitor do sink padrão do PipeWire/JACK, monitor de hardware ou Easy Effects Sink).
 - Modos: `JAZZ`, `CHILL`, `PARTY`, `RAGE`, `DYNAMIC`, `WARM_COLD`, `VAPORWAVE`,
   `ROCK`, `TECHNO`, `LOFI`, `KCD2`, `WAR_ZONE`, `GTA4`, `STATIC`.
-- No modo `JAZZ` as cores **gold ↔ purple** alternam nos pulsos de grave; em
-  silêncio, a paleta roda entre as tríades (incluindo gold e purple) como nas
-  versões antigas que funcionavam.
+- Reatividade espectral contínua em `DYNAMIC` / `PARTY` / `RAGE` (mapeamento
+  logarítmico 250–4000 Hz por todo o espectro de cores) e paletas dedicadas nos
+  modos fixos (`JAZZ`, `ROCK`, `VAPORWAVE`, `TECHNO`, `LOFI`, `WARM_COLD`).
 - Ping visual via socket Unix ou REST API: strobe branco/preto original (duplo
   flash + pausa longa), fade na cor e notificação desktop
   `LED Ping Enviado / Cor: <COR>` (ex.: `Cor: GREEN`).
@@ -39,8 +39,19 @@ O script cria `.venv`, instala `requirements.txt`, instala o serviço de usuári
 # controle pelo socket local
 ~/.script/run_led.sh ping magenta
 ~/.script/run_led.sh mode ROCK
-~/.script/run_led.sh color purple   # alterna JAZZ gold/purple
+~/.script/run_led.sh color purple   # força cor gold/purple no modo JAZZ
+
+# script para agentes notificarem via luz (instalado em ~/.local/bin/led-notify)
+led-notify green "Build passou"
+led-notify error "Falha nos testes"
+led-notify wait "Aguardando sua aprovacao"
+led-notify --no-desktop cyan "Checkpoint silencioso"
+led-notify --status
 ```
+
+Aliases semânticos aceitos pelo `led-notify`: `ok`/`success`/`done` (`green`),
+`error`/`fail` (`red`), `warn`/`warning` (`yellow`), `info` (`blue`),
+`wait`/`attention`/`input` (`purple`), `question` (`cyan`), além das cores diretas.
 
 ## REST API
 

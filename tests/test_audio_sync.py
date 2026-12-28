@@ -10,7 +10,9 @@ import unittest
 from unittest import mock
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
+
+_DIRECT_OPENER = build_opener(ProxyHandler({}))
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -41,6 +43,7 @@ sys.modules["sounddevice"] = types.SimpleNamespace(
 import numpy as np  # noqa: E402
 
 import audio_sync  # noqa: E402
+import led_notify  # noqa: E402
 import led_ping_client  # noqa: E402
 from vibe_palettes import HUE_GOLD, HUE_PURPLE  # noqa: E402
 
@@ -59,6 +62,7 @@ class FakeClock:
 class RecordingLED:
     def __init__(self, app=None):
         self.app = app
+        self.client = types.SimpleNamespace(is_connected=True)
         self.colors = []
 
     async def set_rgb(self, rgb):
@@ -73,25 +77,63 @@ class AudioSyncTests(unittest.TestCase):
         t = np.arange(2048) / 44100.0
         return (0.8 * np.sin(2 * np.pi * 80 * t)).astype(np.float32)[:, None]
 
-    def test_jazz_hue_stays_scalar_and_alternates_with_bass(self):
+    @staticmethod
+    def tone_block(freq_hz, amp=0.8):
+        t = np.arange(2048) / 44100.0
+        return (amp * np.sin(2 * np.pi * freq_hz * t)).astype(np.float32)[:, None]
+
+    def test_dynamic_mode_maps_audio_spectrum_continuously(self):
         app = audio_sync.AudioReactive()
-        clock = FakeClock()
-        app.vibe._clock = clock
-        app.jazz._clock = clock
+        app.set_mode("DYNAMIC")
         app.avg_bass = 1.0
 
-        app.process_audio(self.bass_block())
-        self.assertEqual(app.target_hue, HUE_PURPLE)
-        self.assertIsInstance(app.target_hue, float)
+        app.process_audio(self.tone_block(400))
+        low_hue = app.target_hue
 
-        clock.advance(0.3)
-        app.process_audio(self.bass_block())
-        self.assertEqual(app.target_hue, HUE_GOLD)
+        app.process_audio(self.tone_block(2500))
+        high_hue = app.target_hue
+
+        self.assertIsInstance(low_hue, float)
+        self.assertIsInstance(high_hue, float)
+        self.assertLess(low_hue, 0.35)
+        self.assertGreater(high_hue, 0.70)
 
         app.led = RecordingLED(app)
         asyncio.run(app.led_control_loop())
         self.assertEqual(len(app.led.colors), 1)
         self.assertTrue(all(isinstance(c, int) and 0 <= c <= 255 for c in app.led.colors[0]))
+        # status() must stay JSON-serializable even after numpy float32 math
+        self.assertIsInstance(json.dumps(app.status()), str)
+
+    def test_jazz_mode_uses_warm_palette_and_supports_explicit_color_override(self):
+        app = audio_sync.AudioReactive()
+        app.set_mode("JAZZ")
+        app.avg_bass = 1.0
+        app.process_audio(self.bass_block())
+        self.assertIn(app.target_hue, (0.08, 0.10, 0.05))
+
+        self.assertTrue(app.set_jazz_color("purple"))
+        self.assertEqual(app.target_hue, HUE_PURPLE)
+
+    def test_pick_audio_input_prefers_active_default_sink_monitor(self):
+        fake_devices = [
+            {"name": "default", "max_input_channels": 128, "max_output_channels": 128, "hostapi": 0},
+            {
+                "name": "TU116 High Definition Audio Controller Estéreo digital (HDMI) [PHL 243V5]",
+                "max_input_channels": 2,
+                "max_output_channels": 2,
+                "hostapi": 1,
+                "default_samplerate": 48000.0,
+            },
+        ]
+        with mock.patch.object(audio_sync.sd, "query_devices", return_value=fake_devices), mock.patch.object(
+            audio_sync.AudioReactive,
+            "_default_sink_hints",
+            return_value=["tu116 high definition audio controller estéreo digital (hdmi) [phl 243v5]", "phl 243v5"],
+        ):
+            idx, dev = audio_sync.AudioReactive.pick_audio_input()
+        self.assertEqual(idx, 1)
+        self.assertIn("PHL 243V5", dev["name"])
 
     def test_fixed_mode_also_keeps_hue_scalar(self):
         app = audio_sync.AudioReactive()
@@ -110,13 +152,13 @@ class AudioSyncTests(unittest.TestCase):
         def request(path, payload=None, method="GET"):
             data = json.dumps(payload).encode() if payload is not None else None
             req = Request(base + path, data=data, method=method)
-            with urlopen(req, timeout=3) as response:
+            with _DIRECT_OPENER.open(req, timeout=3) as response:
                 return response.status, json.loads(response.read())
 
         try:
             status, body = request("/status")
             self.assertEqual(status, 200)
-            self.assertEqual(body["mode"], "JAZZ")
+            self.assertEqual(body["mode"], "DYNAMIC")
 
             status, body = request("/mode", {"mode": "ROCK"}, "POST")
             self.assertEqual(status, 200)
@@ -209,6 +251,27 @@ class AudioSyncTests(unittest.TestCase):
             ],
         )
         self.assertEqual(writer.written, [b"PING green"])
+
+    def test_led_notify_resolves_aliases_and_falls_back_to_http(self):
+        with mock.patch.object(led_notify, "send_unix_socket", return_value=False) as unix_mock, mock.patch.object(
+            led_notify, "send_http", return_value=(True, {"ok": True})
+        ) as http_mock, mock.patch.object(led_notify, "send_desktop_notification") as desktop_mock:
+            rc = led_notify.main(["ok", "Build passou"])
+
+        self.assertEqual(rc, 0)
+        unix_mock.assert_called_once_with("PING green")
+        http_mock.assert_called_once_with("/ping", {"color": "green"}, method="POST")
+        desktop_mock.assert_called_once_with("Build passou", "Cor: GREEN")
+
+    def test_led_notify_no_desktop_and_invalid_color(self):
+        with mock.patch.object(led_notify, "send_unix_socket", return_value=True), mock.patch.object(
+            led_notify, "send_desktop_notification"
+        ) as desktop_mock:
+            rc = led_notify.main(["--no-desktop", "wait", "Aguardando"])
+        self.assertEqual(rc, 0)
+        desktop_mock.assert_not_called()
+
+        self.assertEqual(led_notify.main(["invalid-color"]), 2)
 
 
 if __name__ == "__main__":

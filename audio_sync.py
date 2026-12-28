@@ -7,7 +7,9 @@ import colorsys
 import time
 import random
 import os
+import re
 import signal
+import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -161,6 +163,7 @@ class AudioReactive:
 
         self.avg_bass = 10.0
         self.weather_accumulator = 0.0
+        self.jazz_color_override = False
 
     # --- REST API state helpers ------------------------------------------------
 
@@ -170,9 +173,9 @@ class AudioReactive:
             "static": self.static_mode,
             "jazz_color": self.jazz.color,
             "palette": self.palette.name,
-            "brightness": round(self.current_brightness, 3),
-            "hue": round(self.current_hue, 3),
-            "saturation": round(self.current_sat, 3),
+            "brightness": round(float(self.current_brightness), 3),
+            "hue": round(float(self.current_hue), 3),
+            "saturation": round(float(self.current_sat), 3),
             "led_connected": bool(self.led and self.led.client.is_connected),
             "audio_device": self.audio_device,
         }
@@ -183,6 +186,7 @@ class AudioReactive:
             self.static_mode = True
         elif mode in MODES:
             self.static_mode = False
+            self.jazz_color_override = False
             self.vibe.current_vibe = mode
         else:
             return False
@@ -193,6 +197,7 @@ class AudioReactive:
             return False
         self.vibe.current_vibe = "JAZZ"
         self.static_mode = False
+        self.jazz_color_override = True
         self.target_hue = self.current_hue = self.jazz.hue
         return True
 
@@ -245,26 +250,22 @@ class AudioReactive:
         e_bass = np.sum(fft_data[(freqs > 40) & (freqs < 150)])
         rms = np.sqrt(np.mean(indata**2))
 
-        self.avg_bass = (self.avg_bass * 0.99) + (e_bass * 0.01)
-        bass_ratio = e_bass / max(self.avg_bass, 0.1)
-
-        # Palette rotation happens during quiet stretches, as in the working
-        # pre-vibe engine (gold <-> purple among the others).
-        self.palette.update(0.0 if rms < SILENCE_THRESHOLD else bass_ratio)
-
         if rms < SILENCE_THRESHOLD:
             self.target_brightness = MIN_BRIGHTNESS
             self.target_hue = (
-                self.jazz.hue if self.vibe.current_vibe == "JAZZ" else READING_HUE
+                self.jazz.hue
+                if (self.vibe.current_vibe == "JAZZ" and self.jazz_color_override)
+                else READING_HUE
             )
             self.target_sat = READING_SAT
             return
 
+        self.avg_bass = (self.avg_bass * 0.99) + (e_bass * 0.01)
+        bass_ratio = e_bass / max(self.avg_bass, 0.1)
+
         mode = self.vibe.current_vibe
-        if mode == "JAZZ" or mode in AUTO_VIBES:
+        if mode in ("CHILL", "PARTY", "RAGE"):
             mode = self.vibe.analyze(bass_ratio)
-            if mode == "JAZZ" and self.vibe.last_onset:
-                self.jazz.on_onset()
 
         if mode == "KCD2":
             e_rain = np.sum(fft_data[(freqs > 2000) & (freqs < 8000)])
@@ -334,20 +335,27 @@ class AudioReactive:
             * (MAX_AUDIO_BRIGHTNESS - MIN_BRIGHTNESS)
         )
         if mode == "JAZZ":
-            self.target_hue = self.jazz.hue
+            if self.jazz_color_override:
+                self.target_hue = self.jazz.hue
+            else:
+                jazz_triad = (0.08, 0.10, 0.05)
+                idx = int(np.clip(bass_ratio * 0.5 * 2.99, 0, 2))
+                self.target_hue = jazz_triad[idx % len(jazz_triad)]
             self.target_sat = 1.0
-            if self.vibe.last_onset:
-                self.target_brightness = max(
-                    self.target_brightness, MAX_AUDIO_BRIGHTNESS
-                )
-        elif mode in AUTO_VIBES:
-            self.target_hue = self.palette.hue_for(self.harmonic_position(fft_data, freqs))
-            self.target_sat = 0.6 if mode == "PARTY" else 1.0
         elif mode in FIXED_PALETTES:
-            self.target_hue = hue_from_triad(
-                FIXED_PALETTES[mode], self.harmonic_position(fft_data, freqs)
+            triad = FIXED_PALETTES[mode]
+            idx = (
+                int(np.clip(bass_ratio, 0, 2))
+                if mode == "WARM_COLD"
+                else int(np.clip(bass_ratio * 0.5 * 2.99, 0, 2))
             )
+            self.target_hue = triad[idx % len(triad)]
             self.target_sat = 0.5 if mode == "LOFI" else 1.0
+        else:
+            # Continuous spectral hue mapping (master df38ecd behavior):
+            # maps 250Hz..4000Hz log centroid smoothly across the full color wheel.
+            self.target_hue = self.harmonic_position(fft_data, freqs)
+            self.target_sat = 1.0
 
     def audio_callback(self, indata, frames, time_info, status):
         try:
@@ -383,7 +391,8 @@ class AudioReactive:
                     diff += 1.0
                 speed = (
                     0.05
-                    if self.vibe.current_vibe in ["WAR_ZONE", "KCD2", "ROCK"]
+                    if self.vibe.current_vibe
+                    in ["WAR_ZONE", "KCD2", "ROCK", "PARTY", "RAGE", "DYNAMIC"]
                     else 0.02
                 )
                 self.current_hue = (self.current_hue + (diff * speed)) % 1.0
@@ -477,8 +486,42 @@ class AudioReactive:
     # --- Main loop -------------------------------------------------------------
 
     @staticmethod
+    def _default_sink_hints():
+        hints = []
+        try:
+            proc = subprocess.run(
+                ["wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            if proc.returncode == 0:
+                for key in ("node.description", "node.nick"):
+                    match = re.search(rf'{key}\s*=\s*"([^"]+)"', proc.stdout)
+                    if match:
+                        hints.append(match.group(1).lower())
+        except Exception:
+            pass
+        return hints
+
+    @staticmethod
     def pick_audio_input():
         devices = sd.query_devices()
+        sink_hints = AudioReactive._default_sink_hints()
+
+        # 1. Exact PipeWire/JACK monitor of the active default output sink
+        for hint in sink_hints:
+            for index, device in enumerate(devices):
+                name = device["name"].lower()
+                if (
+                    device.get("max_input_channels", 0) > 0
+                    and device.get("max_output_channels", 0) > 0
+                    and hint in name
+                ):
+                    return index, device
+
+        # 2. Explicit hardware monitor or Easy Effects sink
         names = (
             lambda d: "monitor" in d["name"].lower()
             and "easyeffects" not in d["name"].lower(),
@@ -489,8 +532,29 @@ class AudioReactive:
         )
         for wanted in names:
             for index, device in enumerate(devices):
-                if device["max_input_channels"] > 0 and wanted(device):
+                if device.get("max_input_channels", 0) > 0 and wanted(device):
                     return index, device
+
+        # 3. Any duplex PipeWire/JACK output monitor (e.g. HDMI/analog sink)
+        hostapis = []
+        try:
+            hostapis = sd.query_hostapis()
+        except Exception:
+            pass
+        for index, device in enumerate(devices):
+            host_idx = device.get("hostapi")
+            host_name = (
+                hostapis[host_idx]["name"].lower()
+                if isinstance(host_idx, int) and 0 <= host_idx < len(hostapis)
+                else ""
+            )
+            if (
+                "jack" in host_name
+                and device.get("max_input_channels", 0) > 0
+                and device.get("max_output_channels", 0) > 0
+            ):
+                return index, device
+
         index = sd.default.device[0]
         return index, sd.query_devices(index, "input")
 

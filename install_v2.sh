@@ -36,11 +36,19 @@ done
 # 2. Setup Venv
 echo -e "${BLUE}📦 Configurando Python Venv...${NC}"
 if [ ! -d "$SCRIPT_DIR/.venv" ]; then
-    python3 -m venv "$SCRIPT_DIR/.venv"
+    if command -v uv >/dev/null 2>&1; then
+        uv venv --python 3.12 "$SCRIPT_DIR/.venv"
+    else
+        python3 -m venv "$SCRIPT_DIR/.venv"
+    fi
 fi
-source "$SCRIPT_DIR/.venv/bin/activate"
-pip install --upgrade pip -q
-pip install -r "$SCRIPT_DIR/requirements.txt" -q
+if command -v uv >/dev/null 2>&1; then
+    uv pip install --python "$VENV_PYTHON" -r "$SCRIPT_DIR/requirements.txt" -q
+else
+    source "$SCRIPT_DIR/.venv/bin/activate"
+    pip install --upgrade pip -q
+    pip install -r "$SCRIPT_DIR/requirements.txt" -q
+fi
 
 # 3. Verificar dependências de sistema (PortAudio)
 echo -e "${BLUE}🔍 Verificando dependências de sistema...${NC}"
@@ -82,6 +90,9 @@ else
 fi
 EOF
 chmod +x "$HOME/.script/run_led.sh"
+chmod +x "$SCRIPT_DIR/led_notify.py"
+mkdir -p "$HOME/.local/bin"
+ln -sf "$SCRIPT_DIR/led_notify.py" "$HOME/.local/bin/led-notify"
 
 # 5. Systemd Service
 echo -e "${BLUE}⚙️  Instalando serviço systemd '${SERVICE_NAME}'...${NC}"
@@ -94,6 +105,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+Environment=PYTHONUNBUFFERED=1
 ExecStart=${VENV_PYTHON} ${SCRIPT_DIR}/audio_sync.py
 Restart=always
 RestartSec=5
@@ -116,3 +128,4 @@ echo -e "  systemctl --user status ${SERVICE_NAME}"
 echo -e "  journalctl --user -fu ${SERVICE_NAME}"
 echo -e "  ~/.script/run_led.sh blue      (ping azul)"
 echo -e "  ~/.script/run_led.sh mode ROCK (modo ROCK)"
+echo -e "  led-notify green \"Build OK\"   (script para agentes)"
