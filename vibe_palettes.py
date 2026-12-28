@@ -38,7 +38,7 @@ JAZZ_COLORS = {"gold": HUE_GOLD, "purple": HUE_PURPLE}
 JAZZ_SEQUENCE = ("gold", "purple")
 
 MODES = (
-    "STATIC", "DYNAMIC", "WARM_COLD", "VAPORWAVE", "WAR_ZONE", "ROCK",
+    "AMBIENT", "STATIC", "DYNAMIC", "WARM_COLD", "VAPORWAVE", "WAR_ZONE", "ROCK",
     "JAZZ", "TECHNO", "LOFI", "KCD2", "GTA4",
 )
 
@@ -120,7 +120,7 @@ class VibeEngine:
 
     def __init__(self, clock=time.time):
         self.onsets = []
-        self.current_vibe = "DYNAMIC"
+        self.current_vibe = "AMBIENT"
         self.last_switch = 0.0
         self.last_onset = False
         self._clock = clock

@@ -8,7 +8,7 @@ SOCKET_PATH = "/tmp/silverblue_led.sock"
 
 async def send_ping(cmd_arg="green", extra_arg="LED Ping Enviado"):
     # Lista de modos suportados
-    modes = ["STATIC", "DYNAMIC", "WARM_COLD", "VAPORWAVE", "WAR_ZONE", "ROCK", "JAZZ", "TECHNO", "LOFI", "KCD2", "GTA4"]
+    modes = ["AMBIENT", "STATIC", "DYNAMIC", "WARM_COLD", "VAPORWAVE", "WAR_ZONE", "ROCK", "JAZZ", "TECHNO", "LOFI", "KCD2", "GTA4"]
 
     if cmd_arg.upper() == "MODE" and extra_arg.upper() in modes:
         message = f"MODE {extra_arg.upper()}"

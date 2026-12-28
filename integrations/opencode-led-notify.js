@@ -7,6 +7,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 const LED_NOTIFY_BIN = join(homedir(), ".local", "bin", "led-notify");
+const MIN_SECONDS = Math.max(
+  0,
+  Number.parseFloat(process.env.LED_HOOK_MIN_SECONDS || "15") || 15,
+);
+
+const sessionStarts = new Map();
 
 function notifyLed(color, message) {
   try {
@@ -26,12 +32,38 @@ export const LedNotifyPlugin = async () => {
   return {
     event: async ({ event }) => {
       if (!event || !event.type) return;
-      if (event.type === "session.idle") {
-        notifyLed("ok", "OpenCode: tarefa concluida");
-      } else if (event.type === "session.error") {
+      const sessionId =
+        event.sessionId || event.properties?.sessionID || event.properties?.id || "default";
+
+      if (event.type === "session.error") {
+        sessionStarts.delete(sessionId);
         notifyLed("error", "OpenCode: erro na sessao");
-      } else if (event.type === "permission.asked") {
+        return;
+      }
+
+      if (event.type === "permission.asked") {
         notifyLed("wait", "OpenCode: aguardando permissao");
+        return;
+      }
+
+      if (event.type === "session.idle") {
+        const started = sessionStarts.get(sessionId);
+        sessionStarts.delete(sessionId);
+        if (started !== undefined) {
+          const elapsed = (Date.now() - started) / 1000;
+          if (elapsed < MIN_SECONDS) return;
+          notifyLed("ok", `OpenCode: tarefa concluida (${Math.round(elapsed)}s)`);
+        } else {
+          notifyLed("ok", "OpenCode: tarefa concluida");
+        }
+        return;
+      }
+
+      if (
+        (event.type === "session.updated" || event.type === "message.updated") &&
+        !sessionStarts.has(sessionId)
+      ) {
+        sessionStarts.set(sessionId, Date.now());
       }
     },
   };

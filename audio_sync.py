@@ -4,6 +4,7 @@ import json
 import numpy as np
 import sounddevice as sd
 import colorsys
+import math
 import time
 import random
 import os
@@ -249,7 +250,7 @@ class AudioReactive:
         )
 
     def process_audio(self, indata):
-        if self.override_mode or self.static_mode:
+        if self.override_mode or self.static_mode or self.vibe.current_vibe == "AMBIENT":
             return
 
         fft_data = np.abs(np.fft.rfft(indata[:, 0]))
@@ -384,6 +385,15 @@ class AudioReactive:
                         READING_HUE,
                         READING_SAT,
                     )
+                elif self.vibe.current_vibe == "AMBIENT":
+                    t = time.monotonic()
+                    shimmer = 0.04 * math.sin(t * 0.9) + 0.015 * math.sin(t * 2.3)
+                    hue_drift = 0.012 * math.sin(t * 0.45)
+                    self.target_brightness = float(
+                        np.clip(MIN_BRIGHTNESS + 0.06 + shimmer, 0.12, 0.40)
+                    )
+                    self.target_hue = (READING_HUE + hue_drift) % 1.0
+                    self.target_sat = READING_SAT
                 if self.current_brightness <= (
                     MIN_BRIGHTNESS + 0.01
                 ) and self.target_brightness > (MIN_BRIGHTNESS + 0.05):

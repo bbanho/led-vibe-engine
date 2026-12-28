@@ -5,12 +5,17 @@ com modos reativos, pings visuais, socket local e uma REST API JSON.
 
 ## Funcionalidades
 
-- Reatividade ao áudio do sistema (detecta automaticamente o monitor do sink padrão do PipeWire/JACK, monitor de hardware ou Easy Effects Sink).
-- Modos: `JAZZ`, `CHILL`, `PARTY`, `RAGE`, `DYNAMIC`, `WARM_COLD`, `VAPORWAVE`,
-  `ROCK`, `TECHNO`, `LOFI`, `KCD2`, `WAR_ZONE`, `GTA4`, `STATIC`.
-- Reatividade espectral contínua em `DYNAMIC` / `PARTY` / `RAGE` (mapeamento
-  logarítmico 250–4000 Hz por todo o espectro de cores) e paletas dedicadas nos
-  modos fixos (`JAZZ`, `ROCK`, `VAPORWAVE`, `TECHNO`, `LOFI`, `WARM_COLD`).
+- **Modo padrão `AMBIENT` (trabalho/notificações):** brilho ambiente quente com
+  cintilação suave, ignorando áudio do sistema para não conflitar com os alertas
+  visuais dos agentes.
+- **Modos de entretenimento com áudio (sob demanda):** `DYNAMIC` (reatividade
+  espectral contínua 250–4000 Hz por todo o espectro de cores) e paletas
+  dedicadas (`JAZZ`, `ROCK`, `VAPORWAVE`, `TECHNO`, `LOFI`, `WARM_COLD`,
+  `KCD2`, `WAR_ZONE`). Detecta automaticamente o monitor do sink padrão do
+  PipeWire/JACK, monitor de hardware ou Easy Effects Sink.
+- Modos disponíveis: `AMBIENT`, `STATIC`, `DYNAMIC`, `JAZZ`, `CHILL`, `PARTY`,
+  `RAGE`, `WARM_COLD`, `VAPORWAVE`, `ROCK`, `TECHNO`, `LOFI`, `KCD2`,
+  `WAR_ZONE`, `GTA4`.
 - Ping visual via socket Unix ou REST API: strobe branco/preto original (duplo
   flash + pausa longa), fade na cor e notificação desktop
   `LED Ping Enviado / Cor: <COR>` (ex.: `Cor: GREEN`).
@@ -58,14 +63,14 @@ Aliases semânticos aceitos pelo `led-notify`: `ok`/`success`/`done` (`green`),
 O `install_v2.sh` instala automaticamente hooks de ciclo de vida que notificam o
 LED fora do LLM (sem gastar tokens):
 
-- **Antigravity / `agy` CLI** (`~/.gemini/config/hooks.json` → `led-hook` no evento `Stop`):
-  - `NO_TOOL_CALL` → pisca **verde** (`ok`)
-  - `ERROR` / `MAX_*` → pisca **vermelho** (`error`)
+- **Antigravity / `agy` CLI** (`~/.gemini/config/hooks.json` → `led-hook` em `PreInvocation` + `Stop`):
+  - `NO_TOOL_CALL` → pisca **verde** (`ok`) apenas se o turno durou **≥ 15s** (`LED_HOOK_MIN_SECONDS`)
+  - `ERROR` / `MAX_*` → pisca **vermelho** (`error`) sempre, imediatamente
   - `USER_CANCELED` → silencioso
 - **OpenCode** (`~/.config/opencode/plugins/led-notify.js`):
-  - `session.idle` → **verde** (`ok`)
-  - `session.error` → **vermelho** (`error`)
-  - `permission.asked` → **roxo** (`wait`)
+  - `session.idle` → **verde** (`ok`) se a sessão durou **≥ 15s** (`LED_HOOK_MIN_SECONDS`)
+  - `session.error` → **vermelho** (`error`) sempre
+  - `permission.asked` → **roxo** (`wait`) sempre
 
 ## REST API
 

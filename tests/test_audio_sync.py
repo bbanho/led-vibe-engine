@@ -83,6 +83,19 @@ class AudioSyncTests(unittest.TestCase):
         t = np.arange(2048) / 44100.0
         return (amp * np.sin(2 * np.pi * freq_hz * t)).astype(np.float32)[:, None]
 
+    def test_ambient_mode_is_default_ignores_audio_and_shimmers(self):
+        app = audio_sync.AudioReactive()
+        self.assertEqual(app.vibe.current_vibe, "AMBIENT")
+
+        initial_hue = app.target_hue
+        app.process_audio(self.tone_block(2500))
+        self.assertEqual(app.target_hue, initial_hue)
+
+        app.led = RecordingLED(app)
+        asyncio.run(app.led_control_loop())
+        self.assertEqual(len(app.led.colors), 1)
+        self.assertTrue(all(isinstance(c, int) and 0 <= c <= 255 for c in app.led.colors[0]))
+
     def test_dynamic_mode_maps_audio_spectrum_continuously(self):
         app = audio_sync.AudioReactive()
         app.set_mode("DYNAMIC")
@@ -159,7 +172,7 @@ class AudioSyncTests(unittest.TestCase):
         try:
             status, body = request("/status")
             self.assertEqual(status, 200)
-            self.assertEqual(body["mode"], "DYNAMIC")
+            self.assertEqual(body["mode"], "AMBIENT")
 
             status, body = request("/mode", {"mode": "ROCK"}, "POST")
             self.assertEqual(status, 200)
@@ -275,31 +288,83 @@ class AudioSyncTests(unittest.TestCase):
         self.assertEqual(led_notify.main(["invalid-color"]), 2)
 
     def test_led_hook_maps_stop_outcomes_and_emits_strict_empty_json(self):
+        import io
+        import tempfile
+
         self.assertEqual(
             led_hook.decide_notification({"terminationReason": "NO_TOOL_CALL", "error": ""}),
             ("ok", "Antigravity: tarefa concluida"),
         )
+        self.assertIsNone(
+            led_hook.decide_notification(
+                {"terminationReason": "NO_TOOL_CALL", "error": ""},
+                elapsed=5.0,
+                min_seconds=15.0,
+            )
+        )
         self.assertEqual(
-            led_hook.decide_notification({"terminationReason": "ERROR", "error": "boom"}),
+            led_hook.decide_notification(
+                {"terminationReason": "NO_TOOL_CALL", "error": ""},
+                elapsed=22.4,
+                min_seconds=15.0,
+            ),
+            ("ok", "Antigravity: tarefa concluida (22s)"),
+        )
+        self.assertEqual(
+            led_hook.decide_notification(
+                {"terminationReason": "ERROR", "error": "boom"},
+                elapsed=2.0,
+                min_seconds=15.0,
+            ),
             ("error", "Antigravity: erro (ERROR)"),
         )
         self.assertIsNone(
             led_hook.decide_notification({"terminationReason": "USER_CANCELED"})
         )
 
-        import io
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_file = pathlib.Path(tmpdir) / "state.json"
+            with mock.patch.object(led_notify, "send_unix_socket", return_value=True) as unix_mock, mock.patch.object(
+                led_notify, "send_desktop_notification"
+            ):
+                # Short turn (< 15s) -> silent
+                led_hook.handle_payload(
+                    {"hookEventName": "PreInvocation", "conversationId": "c1", "invocationNum": 0},
+                    now=100.0,
+                    state_path=state_file,
+                )
+                led_hook.handle_payload(
+                    {"hookEventName": "Stop", "conversationId": "c1", "terminationReason": "NO_TOOL_CALL"},
+                    now=105.0,
+                    state_path=state_file,
+                    min_seconds=15.0,
+                )
+                unix_mock.assert_not_called()
+
+                # Long turn (>= 15s) -> flashes green
+                led_hook.handle_payload(
+                    {"hookEventName": "PreInvocation", "conversationId": "c2", "invocationNum": 0},
+                    now=200.0,
+                    state_path=state_file,
+                )
+                led_hook.handle_payload(
+                    {"hookEventName": "Stop", "conversationId": "c2", "terminationReason": "NO_TOOL_CALL"},
+                    now=220.0,
+                    state_path=state_file,
+                    min_seconds=15.0,
+                )
+                unix_mock.assert_called_once_with("PING green")
 
         fake_in = io.StringIO(json.dumps({"terminationReason": "NO_TOOL_CALL"}))
         fake_out = io.StringIO()
         with mock.patch.object(led_hook.sys, "stdin", fake_in), mock.patch.object(
             led_hook.sys, "stdout", fake_out
-        ), mock.patch.object(led_notify, "send_unix_socket", return_value=True) as unix_mock, mock.patch.object(
+        ), mock.patch.object(led_notify, "send_unix_socket", return_value=True), mock.patch.object(
             led_notify, "send_desktop_notification"
         ):
             rc = led_hook.main()
 
         self.assertEqual(rc, 0)
-        unix_mock.assert_called_once_with("PING green")
         self.assertEqual(json.loads(fake_out.getvalue()), {})
 
 

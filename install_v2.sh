@@ -108,13 +108,20 @@ if path.exists():
     except ValueError:
         data = {}
 data["led-notify-stop"] = {
+    "PreInvocation": [
+        {
+            "type": "command",
+            "command": cmd,
+            "timeout": 5,
+        }
+    ],
     "Stop": [
         {
             "type": "command",
             "command": cmd,
             "timeout": 5,
         }
-    ]
+    ],
 }
 path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 PY
