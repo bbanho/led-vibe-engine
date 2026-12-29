@@ -132,7 +132,7 @@ mkdir -p "$HOME/.config/systemd/user"
 cat > "$SERVICE_FILE" <<EOF
 [Unit]
 Description=LED Vibe Engine
-After=bluetooth.target sound.target
+After=bluetooth.target sound.target pipewire.service wireplumber.service
 StartLimitIntervalSec=0
 
 [Service]

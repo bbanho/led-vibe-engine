@@ -584,6 +584,7 @@ class AudioReactive:
         asyncio.create_task(self.server_loop())
         self.start_rest_api()
 
+        in_progress_streak = 0
         while self.running:
             try:
                 device = await BleakScanner.find_device_by_address(
@@ -592,6 +593,7 @@ class AudioReactive:
                 if device:
                     self.led = LEDBLE(device)
                     await self.led.connect()
+                    in_progress_streak = 0
                     target_id, dev_info = self.pick_audio_input()
                     SAMPLE_RATE = int(dev_info.get("default_samplerate", SAMPLE_RATE))
                     self.audio_device = dev_info["name"]
@@ -610,7 +612,28 @@ class AudioReactive:
                 if self.led:
                     await self.led.disconnect()
                     self.led = None
-                if "InProgress" in msg or "TimeoutError" in msg:
+                if "InProgress" in msg:
+                    in_progress_streak += 1
+                    if in_progress_streak >= 3:
+                        print("🔄 BlueZ travado em InProgress — reiniciando adaptador Bluetooth...")
+                        try:
+                            subprocess.run(
+                                ["bluetoothctl", "power", "off"],
+                                capture_output=True,
+                                timeout=5,
+                                check=False,
+                            )
+                            await asyncio.sleep(1)
+                            subprocess.run(
+                                ["bluetoothctl", "power", "on"],
+                                capture_output=True,
+                                timeout=5,
+                                check=False,
+                            )
+                        except Exception:
+                            pass
+                        in_progress_streak = 0
+                elif "TimeoutError" in msg:
                     try:
                         subprocess.run(
                             ["bluetoothctl", "disconnect", DEVICE_ADDRESS],
